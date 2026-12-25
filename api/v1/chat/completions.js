@@ -1,6 +1,6 @@
 
 export const config = {
-  runtime: "nodejs",
+  runtime: "nodejs"
 };
 
 export default async function handler(req, res) {
@@ -23,9 +23,8 @@ export default async function handler(req, res) {
     });
   }
 
-  const auth = req.headers.authorization;
-
-  if (auth !== `Bearer ${PROXY_ACCESS_KEY}`) {
+  if (req.headers.authorization !==
+      `Bearer ${PROXY_ACCESS_KEY}`) {
     return res.status(401).json({
       error: "Unauthorized"
     });
@@ -42,38 +41,45 @@ export default async function handler(req, res) {
           "Content-Type": "application/json",
           "Authorization": `Bearer ${UPSTREAM_API_KEY}`
         },
-        body: JSON.stringify(req.body)
+        body: JSON.stringify(req.body),
+        signal: AbortSignal.timeout(240000)
       }
     );
 
     res.status(upstream.status);
 
-    const contentType =
-      upstream.headers.get("content-type");
-
-    if (contentType) {
-      res.setHeader("Content-Type", contentType);
+    for (const header of [
+      "content-type",
+      "cache-control",
+      "x-request-id"
+    ]) {
+      const value = upstream.headers.get(header);
+      if (value) res.setHeader(header, value);
     }
 
-    const cache = upstream.headers.get("cache-control");
-    if (cache) {
-      res.setHeader("Cache-Control", cache);
-    }
-
-    if (!upstream.body) {
-      return res.end();
-    }
+    if (!upstream.body) return res.end();
 
     for await (const chunk of upstream.body) {
       if (res.destroyed) break;
-      res.write(Buffer.from(chunk));
+      if (!res.write(Buffer.from(chunk))) {
+        await new Promise(resolve =>
+          res.once("drain", resolve)
+        );
+      }
     }
 
     return res.end();
 
-  } catch {
-    return res.status(502).json({
-      error: "Upstream connection failed"
-    });
+  } catch (error) {
+    if (!res.headersSent) {
+      return res.status(502).json({
+        error: "Upstream connection failed",
+        message: error.name === "TimeoutError"
+          ? "Upstream timeout"
+          : "Provider unavailable"
+      });
+    }
+
+    return res.end();
   }
 }
